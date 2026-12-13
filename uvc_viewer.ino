@@ -38,7 +38,7 @@ USB_STREAM *usb;
 static uint16_t fb[128 * 128];
 static uint8_t *jpgBuf;
 static volatile size_t jpgLen = 0;   // non-zero = frame waiting
-static int offX, offY;
+static int cropX, cropY, cropSide = 128;
 
 // on-screen diagnostics (no serial adapter needed)
 static volatile bool camConnected = false;
@@ -109,14 +109,21 @@ static void onFrame(uvc_frame_t *frame, void *) {
   jpgLen = len;
 }
 
+// first screen pixel whose source position is at or after `edge`
+static int firstDest(int edge, int origin) {
+  if (edge <= origin) return 0;
+  int d = ((edge - origin) * 128 + cropSide - 1) / cropSide;
+  return d > 128 ? 128 : d;
+}
+
+// copy each decoded block into the centre-cropped, scaled 128x128 picture
 static int drawBlock(JPEGDRAW *p) {
-  for (int y = 0; y < p->iHeight; y++) {
-    int dy = p->y + y + offY;
-    if (dy < 0 || dy >= 128) continue;
-    for (int x = 0; x < p->iWidth; x++) {
-      int dx = p->x + x + offX;
-      if (dx >= 0 && dx < 128) fb[dy * 128 + dx] = p->pPixels[y * p->iWidth + x];
-    }
+  int yEnd = firstDest(p->y + p->iHeight, cropY);
+  int xStart = firstDest(p->x, cropX), xEnd = firstDest(p->x + p->iWidth, cropX);
+  for (int dy = firstDest(p->y, cropY); dy < yEnd; dy++) {
+    const uint16_t *row = p->pPixels + (cropY + dy * cropSide / 128 - p->y) * p->iWidth;
+    for (int dx = xStart; dx < xEnd; dx++)
+      fb[dy * 128 + dx] = row[cropX + dx * cropSide / 128 - p->x];
   }
   return 1;
 }
@@ -321,12 +328,15 @@ void loop() {
 
   if (jpeg.openRAM(jpgBuf, jpgLen, drawBlock)) {
     int w = jpeg.getWidth(), h = jpeg.getHeight();
+    // decode as small as possible while keeping at least ~112 px of height
+    int shortSide = w < h ? w : h;
     int div = 1, opt = 0;
-    if (h / div > 128) { div = 2; opt = JPEG_SCALE_HALF; }
-    if (h / div > 128) { div = 4; opt = JPEG_SCALE_QUARTER; }
-    if (h / div > 128) { div = 8; opt = JPEG_SCALE_EIGHTH; }
-    offX = (128 - w / div) / 2;
-    offY = (128 - h / div) / 2;
+    if (shortSide / 2 >= 112) { div = 2; opt = JPEG_SCALE_HALF; }
+    if (shortSide / 4 >= 112) { div = 4; opt = JPEG_SCALE_QUARTER; }
+    if (shortSide / 8 >= 112) { div = 8; opt = JPEG_SCALE_EIGHTH; }
+    cropSide = shortSide / div;          // centre square, same scale both ways
+    cropX = (w / div - cropSide) / 2;
+    cropY = (h / div - cropSide) / 2;
     memset(fb, 0, sizeof(fb));
     if (jpeg.decode(0, 0, opt)) {
       tft.drawRGBBitmap(0, 0, fb, 128, 128);
