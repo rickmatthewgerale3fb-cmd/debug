@@ -23,7 +23,7 @@ jobs:
         run: |
           mkdir -p uvc_viewer && cp uvc_viewer.ino uvc_viewer/
           arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=4M --output-dir out \
-            --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic_abort" uvc_viewer
+            --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic_abort,--wrap=xt_unhandled_exception,--wrap=panicHandler" uvc_viewer
 
       - name: Merge into one bin
         run: |
@@ -39,4 +39,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
-          path: firmware.bin
+          path: |
+            firmware.bin
+            out/uvc_viewer.ino.elf
