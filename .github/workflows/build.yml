@@ -19,6 +19,15 @@ jobs:
           git clone --depth 1 https://github.com/esp-arduino-libs/ESP32_USB_Stream "$HOME/Arduino/libraries/ESP32_USB_Stream"
           pip install pyserial
 
+      - name: Patch USB library to match core 2.0.17
+        run: |
+          # the library's USB request struct is missing one field that the core has
+          LIB="$HOME/Arduino/libraries/ESP32_USB_Stream/src"
+          FILES=$(grep -rlE 'bool[[:space:]]+usb_host_inflight' "$LIB")
+          test -n "$FILES"
+          sed -i -E 's/^([[:space:]]*)bool[[:space:]]+usb_host_inflight/\1size_t usb_host_header_size;\n&/' $FILES
+          grep -rn -B2 -A2 'usb_host_header_size' "$LIB"
+
       - name: Compile
         run: |
           mkdir -p uvc_viewer && cp uvc_viewer.ino uvc_viewer/
