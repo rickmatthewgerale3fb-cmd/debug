@@ -22,7 +22,8 @@ jobs:
       - name: Compile
         run: |
           mkdir -p uvc_viewer && cp uvc_viewer.ino uvc_viewer/
-          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=4M --output-dir out uvc_viewer
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=4M --output-dir out \
+            --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic_abort" uvc_viewer
 
       - name: Merge into one bin
         run: |
