@@ -8,6 +8,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <JPEGDEC.h>
+#include <esp_log.h>
 #include "USB_STREAM.h"
 
 #include <esp_idf_version.h>
@@ -170,6 +171,58 @@ static void pickSmallestMode() {
   free(list);
 }
 
+// ---------------- crash report (survives reboot) ----------------
+#define CRASH_MAGIC 0x55AC0DE5
+RTC_NOINIT_ATTR static uint32_t crashMagic;
+RTC_NOINIT_ATTR static char lastAbort[128];
+RTC_NOINIT_ATTR static char lastErr[2][80];
+RTC_NOINIT_ATTR static uint32_t errCount;
+
+static int captureLog(const char *fmt, va_list args) {
+  char line[160];
+  int n = vsnprintf(line, sizeof(line), fmt, args);
+  const char *p = strstr(line, ") ");
+  strlcpy(lastErr[errCount % 2], p ? p + 2 : line, sizeof(lastErr[0]));
+  errCount++;
+  return n;
+}
+
+// used when built with -Wl,--wrap=panic_abort (see build.yml)
+extern "C" void __real_panic_abort(const char *details);
+extern "C" void __wrap_panic_abort(const char *details) {
+  strlcpy(lastAbort, details, sizeof(lastAbort));
+  __real_panic_abort(details);
+}
+
+static void clearCrash() {
+  crashMagic = CRASH_MAGIC;
+  lastAbort[0] = lastErr[0][0] = lastErr[1][0] = 0;
+  errCount = 0;
+}
+
+static void showLastReset() {
+  esp_reset_reason_t r = esp_reset_reason();
+  bool crashed = r == ESP_RST_PANIC || r == ESP_RST_BROWNOUT || r == ESP_RST_INT_WDT ||
+                 r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_SW;
+  if (crashed) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.setCursor(0, 0);
+    tft.printf("RESET: %s\n", r == ESP_RST_BROWNOUT ? "BROWNOUT" :
+                              r == ESP_RST_PANIC ? "CRASH" :
+                              r == ESP_RST_SW ? "SOFTWARE" : "WATCHDOG");
+    if (crashMagic == CRASH_MAGIC) {
+      lastAbort[sizeof(lastAbort) - 1] = 0;
+      lastErr[0][sizeof(lastErr[0]) - 1] = 0;
+      lastErr[1][sizeof(lastErr[0]) - 1] = 0;
+      tft.println(lastAbort);
+      tft.println(lastErr[0]);
+      tft.println(lastErr[1]);
+    }
+    delay(10000);   // time to take a photo
+  }
+  clearCrash();
+}
+
 void setup() {
   Serial.begin(115200);   // UART on TX/RX pins
 
@@ -177,6 +230,8 @@ void setup() {
   tft.initR(INITR_144GREENTAB);
   tft.setSPISpeed(27000000);
   tft.setRotation(3);      // 90 deg left
+  showLastReset();
+  esp_log_set_vprintf(captureLog);
   status("Starting...");
 
   uint8_t *xferA = (uint8_t *)heap_caps_malloc(BUF_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
