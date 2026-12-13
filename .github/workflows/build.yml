@@ -1,0 +1,41 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core 2.0.17 and libraries
+        run: |
+          URL=https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+          arduino-cli core update-index --additional-urls $URL
+          arduino-cli core install esp32:esp32@2.0.17 --additional-urls $URL
+          arduino-cli lib install "JPEGDEC" "Adafruit GFX Library" "Adafruit ST7735 and ST7789 Library" "Adafruit BusIO"
+          git clone --depth 1 https://github.com/esp-arduino-libs/ESP32_USB_Stream "$HOME/Arduino/libraries/ESP32_USB_Stream"
+          pip install pyserial
+
+      - name: Compile
+        run: |
+          mkdir -p uvc_viewer && cp uvc_viewer.ino uvc_viewer/
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=4M --output-dir out uvc_viewer
+
+      - name: Merge into one bin
+        run: |
+          ESPTOOL=$(find $HOME/.arduino15/packages/esp32/tools/esptool_py -name esptool.py | head -1)
+          BOOT=$HOME/.arduino15/packages/esp32/hardware/esp32/2.0.17/tools/partitions/boot_app0.bin
+          python "$ESPTOOL" --chip esp32s3 merge_bin -o firmware.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x0 out/uvc_viewer.ino.bootloader.bin \
+            0x8000 out/uvc_viewer.ino.partitions.bin \
+            0xe000 "$BOOT" \
+            0x10000 out/uvc_viewer.ino.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: firmware.bin
