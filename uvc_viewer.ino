@@ -9,6 +9,8 @@
 #include <Adafruit_ST7735.h>
 #include <JPEGDEC.h>
 #include <esp_log.h>
+#include <esp_debug_helpers.h>
+#include <xtensa/xtensa_context.h>
 #include "USB_STREAM.h"
 
 #include <esp_idf_version.h>
@@ -178,6 +180,37 @@ RTC_NOINIT_ATTR static char lastAbort[128];
 RTC_NOINIT_ATTR static char lastErr[2][80];
 RTC_NOINIT_ATTR static uint32_t errCount;
 
+RTC_NOINIT_ATTR static uint32_t exCause, exAddr, exBt[10], exDepth;
+RTC_NOINIT_ATTR static char exTask[16];
+
+// record where a memory fault happened
+static void saveFault(void *p) {
+  XtExcFrame *x = (XtExcFrame *)p;
+  exCause = x->exccause;
+  exAddr = x->excvaddr;
+  strlcpy(exTask, pcTaskGetName(NULL), sizeof(exTask));
+  esp_backtrace_frame_t f = {};
+  f.pc = x->pc;
+  f.sp = x->a1;
+  f.next_pc = x->a0;
+  exDepth = 0;
+  while (exDepth < 10) {
+    exBt[exDepth++] = (f.pc & 0x3FFFFFFF) | 0x40000000;
+    if (!f.next_pc || !esp_backtrace_get_next_frame(&f)) break;
+  }
+}
+
+extern "C" void __real_xt_unhandled_exception(void *frame);
+extern "C" void __wrap_xt_unhandled_exception(void *frame) {
+  saveFault(frame);
+  __real_xt_unhandled_exception(frame);
+}
+extern "C" void __real_panicHandler(void *frame);
+extern "C" void __wrap_panicHandler(void *frame) {
+  saveFault(frame);
+  __real_panicHandler(frame);
+}
+
 static int captureLog(const char *fmt, va_list args) {
   char line[160];
   int n = vsnprintf(line, sizeof(line), fmt, args);
@@ -198,6 +231,8 @@ static void clearCrash() {
   crashMagic = CRASH_MAGIC;
   lastAbort[0] = lastErr[0][0] = lastErr[1][0] = 0;
   errCount = 0;
+  exDepth = exCause = exAddr = 0;
+  exTask[0] = 0;
 }
 
 static void showLastReset() {
@@ -217,8 +252,15 @@ static void showLastReset() {
       tft.println(lastAbort);
       tft.println(lastErr[0]);
       tft.println(lastErr[1]);
+      if (exDepth && exDepth <= 10) {
+        exTask[sizeof(exTask) - 1] = 0;
+        tft.printf("task: %s\n", exTask);
+        tft.printf("cause %lu @%08lX\n", (unsigned long)exCause, (unsigned long)exAddr);
+        for (uint32_t i = 0; i < exDepth; i++)
+          tft.printf("%08lX%s", (unsigned long)exBt[i], (i & 1) ? "\n" : " ");
+      }
     }
-    delay(10000);   // time to take a photo
+    delay(20000);   // time to take a photo
   }
   clearCrash();
 }
